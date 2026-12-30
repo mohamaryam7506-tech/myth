@@ -25,8 +25,7 @@ public class GuideMenu extends ChestMenu {
         super(MenuType.GENERIC_9x6, syncId, inventory, container, 6);
     }
 
-    public static void open(ServerPlayer player, Item helmet, Item chestplate, Item leggings, Item boots, Item voidSword,
-                            Item soulSword, Item stormKatana) {
+    public static void open(ServerPlayer player, Item helmet, Item chestplate, Item leggings, Item boots, Item voidSword, Item soulSword, Item stormKatana) {
         SimpleContainer c = new SimpleContainer(54);
         row(c, 0, helmet,
                 info("TNT Circle", "Press R", "TNT around you, it won't hurt you", "Cooldown: 60s"),
@@ -41,16 +40,13 @@ public class GuideMenu extends ChestMenu {
                 info("Meteor Strike", "Press K", "Push enemies and call meteors", "Cooldown: 60s"),
                 info("Blast Proof", "Automatic", "Your own meteors won't hurt you"));
         row(c, 4, voidSword,
-                info("Nullify", "Hold the sword, press Z", "Blocks enemy abilities within 5 blocks", "30s, 10 mana + 1/s, cooldown 60s"),
-                info("Void Swap", "Press V", "Swap places with what you look at", "10 mana"));
-        c.setItem(4 * 9 + 3, info("Black Hole", "Hold B, aim with the mouse", "Release B to explode", "60 mana, cooldown 60s"));
+                info("Controls", "F5: change skill", "Left Alt: use skill", "Hold Black Hole, release to explode"),
+                info("Void Skills", "Nullify: 10 mana + 1/s", "Void Swap: 10 mana", "Black Hole: 60 mana"));
         row(c, 5, soulSword,
-                info("Soul Drain", "Hold the sword, press Z", "Hurt everything near you and heal", "30 mana, cooldown 30s"),
-                info("Soul Guard", "Press V", "Absorption and resistance for 15s", "25 mana, cooldown 45s"));
-        c.setItem(5 * 9 + 4, new ItemStack(stormKatana));
-        c.setItem(5 * 9 + 5, info("Thunder Call", "Hold the katana, press Z", "Lightning on your target and nearby", "20 mana, cooldown 10s"));
-        c.setItem(5 * 9 + 6, info("Storm Dash", "Press V", "Dash where you look", "10 mana, cooldown 5s"));
-        c.setItem(4 * 9 + 5, info("Full Set", "Automatic", "All 4 armor pieces: Speed II + Resistance"));
+                info("Soul Mode", "F5: change skill, Alt: use", "Homing Soul / Soul Warriors", "Hold Shift 5s: Beast Mode"),
+                info("Beast Mode", "F5: change beast", "Alt: summon / ride / merge", "Hold Shift 5s: back"));
+        c.setItem(5 * 9 + 3, info("Nature Mode", "Spirits / Roots / Healing Hands", "F5: change, Alt: use", "Hold Shift 5s: Lightning Mode"));
+        c.setItem(5 * 9 + 4, info("Lightning Mode", "Storm Golem / Domain", "F5: change, Alt: use", "Domain: 100 mana in rain, 200 without"));
         ItemStack close = new ItemStack(Items.BARRIER);
         close.set(DataComponents.CUSTOM_NAME, Component.literal("Close").withStyle(ChatFormatting.RED));
         c.setItem(CLOSE_SLOT, close);

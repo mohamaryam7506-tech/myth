@@ -12,13 +12,14 @@ import java.util.Map;
 // قبة المجال: تتبنى بالتدريج، وكي تتكسر يرجع العالم كيما كان
 final class Domain {
     static final int RADIUS = 50; // القطر 100 بلوكة
-    private static final int PER_TICK = 4000;
+    private static final int PER_TICK = 6000;
 
     private record Placement(BlockPos pos, BlockState state) {}
 
     final ServerLevel level;
     final BlockPos center;
     private final ArrayDeque<Placement> queue = new ArrayDeque<>();
+    private final Map<BlockPos, BlockState> plan = new LinkedHashMap<>();
     private final Map<BlockPos, BlockState> original = new LinkedHashMap<>();
 
     Domain(ServerLevel level, BlockPos center) {
@@ -36,12 +37,12 @@ final class Domain {
                 if (flat > RADIUS * RADIUS) continue;
                 // البحر
                 boolean wave = Math.floorMod(x + (int) Math.round(3 * Math.sin(z / 4.0)), 9) == 0;
-                add(x, -1, z, (x * 7 + z * 13) % 41 == 0 ? light : wave ? bolt : blue, false);
+                add(x, -1, z, (x * 7 + z * 13) % 41 == 0 ? light : wave ? bolt : blue);
                 // القبة: مسكرة من كل الجهات
                 for (int y = 0; y <= RADIUS; y++) {
                     int d = flat + y * y;
                     if (d > RADIUS * RADIUS || d <= (RADIUS - 1.6) * (RADIUS - 1.6)) continue;
-                    add(x, y, z, (x + y + z) % 29 == 0 ? light : y % 8 < 2 ? glass : black, true);
+                    add(x, y, z, (x + y + z) % 29 == 0 ? light : y % 8 < 2 ? glass : black);
                 }
             }
         }
@@ -56,9 +57,9 @@ final class Domain {
                 for (int z = -2; z <= 2; z++) {
                     boolean wall = Math.abs(x) == 2 || Math.abs(z) == 2;
                     for (int y = 0; y < height; y++) {
-                        if (wall) add(bx + x, y, bz + z, y % 4 == 2 && (x == 0 || z == 0) ? light : black, true);
+                        if (wall) add(bx + x, y, bz + z, y % 4 == 2 && (x == 0 || z == 0) ? light : black);
                     }
-                    add(bx + x, height, bz + z, blue, true);
+                    add(bx + x, height, bz + z, blue);
                 }
             }
         }
@@ -68,22 +69,37 @@ final class Domain {
             for (int y = 0; y < 14; y++) {
                 for (int w = -1; w <= 1; w++) {
                     if (y < 3 && w != 0) continue;
-                    add(sx + (sz != 0 ? w : 0), y, sz + (sx != 0 ? w : 0), w == 0 ? light : bolt, true);
+                    add(sx + (sz != 0 ? w : 0), y, sz + (sx != 0 ? w : 0), w == 0 ? light : bolt);
                 }
             }
-            for (int w = -3; w <= 3; w++) add(sx + (sz != 0 ? w : 0), 14, sz + (sx != 0 ? w : 0), blue, true);
-            for (int y = 15; y < 19; y++) add(sx, y, sz, black, true);
-            add(sx, 19, sz, light, true);
+            for (int w = -3; w <= 3; w++) add(sx + (sz != 0 ? w : 0), 14, sz + (sx != 0 ? w : 0), blue);
+            for (int y = 15; y < 19; y++) add(sx, y, sz, black);
+            add(sx, 19, sz, light);
         }
+        prepare();
     }
 
-    // onlyEmpty = ما نبدلوش البلوكات الموجودة (ديارك تبقى سالمة)
-    private void add(int x, int y, int z, BlockState state, boolean onlyEmpty) {
-        BlockPos pos = center.offset(x, y, z);
-        if (!level.isInWorldBounds(pos)) return;
-        BlockState current = level.getBlockState(pos);
-        if (current.hasBlockEntity() || current.is(Blocks.BEDROCK) || (onlyEmpty && !current.canBeReplaced())) return;
-        queue.add(new Placement(pos, state));
+    private void add(int x, int y, int z, BlockState state) {
+        plan.put(center.offset(x, y, z), state);
+    }
+
+    // نمسحو كل البلوكات اللي داخل القبة (الصناديق والبيدروك يبقاو)
+    private void prepare() {
+        BlockState air = Blocks.AIR.defaultBlockState();
+        for (int y = 0; y < RADIUS; y++) {
+            for (int x = -RADIUS; x <= RADIUS; x++) {
+                for (int z = -RADIUS; z <= RADIUS; z++) {
+                    if (x * x + y * y + z * z <= RADIUS * RADIUS) plan.putIfAbsent(center.offset(x, y, z), air);
+                }
+            }
+        }
+        plan.forEach((pos, state) -> {
+            if (!level.isInWorldBounds(pos)) return;
+            BlockState current = level.getBlockState(pos);
+            if (current.hasBlockEntity() || current.is(Blocks.BEDROCK) || current == state) return;
+            queue.add(new Placement(pos, state));
+        });
+        plan.clear();
     }
 
     void build() {

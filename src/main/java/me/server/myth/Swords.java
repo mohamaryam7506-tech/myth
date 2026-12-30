@@ -16,6 +16,11 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -43,7 +48,11 @@ public class Swords {
 
     private record Missile(Vec3[] pos, LivingEntity target, long until) {}
     private record Root(LivingEntity entity, Vec3 pos, long until) {}
-    private record Prop(Entity display, long until) {}
+    private record Prop(Entity display, Vec3 at, long born, long[] until) {
+        Prop(Entity display, Vec3 at, long born) {
+            this(display, at, born, new long[1]);
+        }
+    }
 
     private static final class Data {
         int souls, beast;
@@ -66,6 +75,7 @@ public class Swords {
         long rabbitsBackAt, golemsBackAt, warriorsUntil, spiritsUntil, healUntil, lastHit, lastStrike, magmaAt;
         LivingEntity target, grabbed, strike;
         long grabbedAt;
+        boolean slammed;
         Domain domain;
         boolean domainInRain;
         final List<LivingEntity> trapped = new ArrayList<>();
@@ -73,7 +83,14 @@ public class Swords {
     }
 
     // الشكل الخاص: الوحش مخفي، والموديل تاعنا يتبعو
-    private record Skin(Entity display, int height, long born) {}
+    private static final class Skin {
+        Entity display;
+        String name, frame = "idle", pose;
+        int height;
+        float scale;
+        long born, poseUntil;
+        Vec3 last;
+    }
     private final Map<Mob, Skin> skins = new HashMap<>();
     private final List<Prop> props = new ArrayList<>();
 
@@ -170,6 +187,7 @@ public class Swords {
             if (ticks % 10 == 0) mob.getNavigation().moveTo(target, 1.4);
             double reach = mob.getBbWidth() / 2 + target.getBbWidth() / 2 + 1.5;
             if (ticks % 20 == 0 && mob.distanceToSqr(target) < reach * reach) {
+                pose(mob, "attack", 400L);
                 target.hurtServer(p.level(), p.level().damageSources().mobAttack(mob), damage);
             }
         }
@@ -188,84 +206,167 @@ public class Swords {
         }
     }
 
-    private void skin(Mob mob, String name) {
-        if (mob == null) return;
-        int height = switch (name) {
-            case "rabbit" -> 18;
-            case "bird" -> 19;
+    private static int heightOf(String name) {
+        return switch (name) {
+            case "rabbit" -> 19;
+            case "bird" -> 20;
             case "wolf_fire", "wolf_ice" -> 24;
-            case "wolf_merged" -> 31;
-            case "armor" -> 36;
-            case "spirit" -> 37;
+            case "wolf_merged" -> 27;
+            case "armor", "warrior" -> 34;
+            case "golem" -> 37;
+            case "spirit" -> 36;
             case "hand_right", "hand_left" -> 39;
+            case "roots" -> 25;
             default -> 47;
         };
-        ServerLevel level = (ServerLevel) mob.level();
-        Entity display = EntityType.ITEM_DISPLAY.create(level, EntitySpawnReason.TRIGGERED);
-        if (display == null) return;
-        display.getSlot(0).set(new ItemStack(BuiltInRegistries.ITEM.getValue(
-                Identifier.fromNamespaceAndPath("myth", "beast_" + name))));
-        display.setPos(mob.getX(), mob.getY() - height / 32.0, mob.getZ()); // يبدا تحت الأرض
-        display.addTag("myth_skin");
-        level.addFreshEntity(display);
-        // حركة ناعمة
-        level.getServer().getCommands().performPrefixedCommand(
-                level.getServer().createCommandSourceStack().withSuppressedOutput(),
-                "data merge entity " + display.getStringUUID() + " {teleport_duration:2}");
-        // يخرج من بركة ظل
-        particles(level, ParticleTypes.SQUID_INK, mob.position().add(0, 0.2, 0), 40, 0.7);
-        particles(level, ParticleTypes.LARGE_SMOKE, mob.position().add(0, 0.5, 0), 20, 0.5);
-        mob.setInvisible(true);
-        mob.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-        skins.put(mob, new Skin(display, height, System.currentTimeMillis()));
     }
 
-    // موديل ثابت (أغصان) يبقى مدة ويختفي
-    private void prop(ServerLevel level, String name, Vec3 at, int height, long millis) {
+    private static float sizeOf(String name) {
+        return switch (name) {
+            case "rabbit" -> 2.0f;
+            case "spirit", "warrior" -> 1.8f;
+            case "bird" -> 3.6f;
+            case "wolf_fire", "wolf_ice" -> 2.4f;
+            case "wolf_merged" -> 3.5f;
+            case "armor", "golem" -> 2.1f;
+            case "magma" -> 2.4f; // حوالي 7 بلوكات
+            case "roots" -> 1.6f;
+            default -> 1f;
+        };
+    }
+
+    // كل إطار تاع الأنيميشن هو موديل وحدو
+    private static void show(Entity display, String name, String frame) {
+        ItemStack stack = new ItemStack(Items.STICK);
+        stack.set(DataComponents.ITEM_MODEL,
+                Identifier.fromNamespaceAndPath("myth", "beast_" + name + "_" + frame));
+        display.getSlot(0).set(stack);
+    }
+
+    private static Entity makeDisplay(ServerLevel level, String name, Vec3 at) {
         Entity display = EntityType.ITEM_DISPLAY.create(level, EntitySpawnReason.TRIGGERED);
-        if (display == null) return;
-        display.getSlot(0).set(new ItemStack(BuiltInRegistries.ITEM.getValue(
-                Identifier.fromNamespaceAndPath("myth", "beast_" + name))));
-        display.setPos(at.x, at.y + height / 32.0, at.z);
-        display.setYRot(level.getRandom().nextFloat() * 360);
+        if (display == null) return null;
+        show(display, name, "idle");
+        display.setPos(at.x, at.y, at.z);
         display.addTag("myth_skin");
         level.addFreshEntity(display);
+        float size = sizeOf(name);
+        // الحجم + حركة ناعمة
+        level.getServer().getCommands().performPrefixedCommand(
+                level.getServer().createCommandSourceStack().withSuppressedOutput(),
+                "data merge entity " + display.getStringUUID() + " {teleport_duration:2,transformation:{scale:["
+                        + size + "f," + size + "f," + size + "f],translation:[0f,0f,0f],left_rotation:[0f,0f,0f,1f],"
+                        + "right_rotation:[0f,0f,0f,1f]}}");
+        return display;
+    }
+
+    private void skin(Mob mob, String name) {
+        if (mob == null) return;
+        Skin old = skins.remove(mob);
+        if (old != null) old.display.discard();
+        Skin skin = new Skin();
+        skin.name = name;
+        skin.height = heightOf(name);
+        skin.scale = sizeOf(name);
+        skin.born = System.currentTimeMillis();
+        skin.last = mob.position();
+        skin.display = makeDisplay((ServerLevel) mob.level(), name,
+                mob.position().subtract(0, skin.height * skin.scale / 32.0, 0)); // يبدا تحت الأرض
+        if (skin.display == null) return;
+        mob.setInvisible(true);
+        mob.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        skins.put(mob, skin);
+    }
+
+    void pose(Entity entity, String pose, long millis) {
+        Skin skin = skins.get(entity);
+        if (skin == null || skin.name.equals("roots")) return;
+        if (skin.name.startsWith("hand") && !pose.equals("attack")) return;
+        skin.pose = pose;
+        skin.poseUntil = System.currentTimeMillis() + millis;
+    }
+
+    // موديل ثابت (أغصان) يطلع من الأرض ويبقى مدة
+    private void prop(ServerLevel level, String name, Vec3 at, long millis) {
+        Entity display = makeDisplay(level, name, at);
+        if (display == null) return;
+        display.setYRot(level.getRandom().nextFloat() * 360);
         particles(level, ParticleTypes.HAPPY_VILLAGER, at.add(0, 0.5, 0), 12, 0.5);
-        props.add(new Prop(display, System.currentTimeMillis() + millis));
+        props.add(new Prop(display, at, System.currentTimeMillis()));
+        props.get(props.size() - 1).until[0] = System.currentTimeMillis() + millis;
     }
 
     void tickSkins() {
         long time = System.currentTimeMillis();
         props.removeIf(prop -> {
-            if (time < prop.until()) return false;
-            prop.display().discard();
-            return true;
+            if (time >= prop.until[0]) {
+                prop.display().discard();
+                return true;
+            }
+            double grow = Math.min(1.0, (time - prop.born()) / 600.0);
+            prop.display().setPos(prop.at().x, prop.at().y - 1.0 + grow * 2.0, prop.at().z);
+            return false;
         });
         skins.entrySet().removeIf(entry -> {
             Mob mob = entry.getKey();
             Skin skin = entry.getValue();
             if (!mob.isAlive() || mob.isRemoved()) {
-                skin.display().discard();
+                // يرجع سحابة ظل كي يختفي
+                ServerLevel gone = (ServerLevel) mob.level();
+                particles(gone, ParticleTypes.LARGE_SMOKE, mob.position().add(0, mob.getBbHeight() / 2, 0),
+                        60, mob.getBbWidth() / 2);
+                particles(gone, ParticleTypes.SQUID_INK, mob.position().add(0, 0.2, 0), 30, mob.getBbWidth() / 2);
+                skin.display.discard();
                 return true;
             }
             mob.setInvisible(true);
             mob.clearFire();
-            if (mob.tickCount % 4 == 0) {
-                particles((ServerLevel) mob.level(), ParticleTypes.SMOKE, mob.position().add(0, 0.2, 0), 3, 0.3);
+            ServerLevel level = (ServerLevel) mob.level();
+            boolean moving = mob.position().distanceToSqr(skin.last) > 0.0009;
+            skin.last = mob.position();
+
+            // اختيار الإطار
+            String frame;
+            if (skin.pose != null && time < skin.poseUntil) {
+                frame = skin.name.startsWith("wolf") && skin.pose.equals("attack") && skin.poseUntil - time < 250
+                        ? "strike" : skin.pose;
+            } else if (skin.name.startsWith("hand")) {
+                frame = time - skin.born > 1200 ? "attack" : "idle"; // يقبضو
+            } else if (skin.name.equals("bird")) {
+                String[] flap = {"walk1", "fly", "walk2", "fly"};
+                frame = mob.onGround() && !mob.isVehicle() ? "idle" : flap[(mob.tickCount / 4) % 4];
+            } else if (moving) {
+                String[] walk = {"walk1", "idle", "walk2", "idle"};
+                frame = walk[(mob.tickCount / 3) % 4];
+            } else { // واقف: يشوف يمين ويسار
+                long phase = (time / 700 + mob.getId()) % 6;
+                frame = phase == 1 ? "lookl" : phase == 4 ? "lookr" : "idle";
             }
+            if (!frame.equals(skin.frame)) {
+                skin.frame = frame;
+                show(skin.display, skin.name, frame);
+            }
+
+            double full = skin.height * skin.scale / 32.0;
             // السحابة السوداء تطلع من الأرض، والوحش يخرج منها
-            double rise = Math.min(1.0, (System.currentTimeMillis() - skin.born()) / 1500.0);
+            double rise = Math.min(1.0, (time - skin.born) / 1500.0);
             if (rise < 1) {
-                ServerLevel level = (ServerLevel) mob.level();
                 double wide = 0.3 + mob.getBbWidth() / 2;
-                level.sendParticles(ParticleTypes.LARGE_SMOKE, mob.getX(), mob.getY() + rise * mob.getBbHeight() / 2,
-                        mob.getZ(), 25, wide, 0.2 + rise * mob.getBbHeight() / 4, wide, 0.01);
+                level.sendParticles(ParticleTypes.LARGE_SMOKE, mob.getX(), mob.getY() + rise * full, mob.getZ(),
+                        25, wide, 0.2 + rise * full / 2, wide, 0.01);
                 level.sendParticles(ParticleTypes.SQUID_INK, mob.getX(), mob.getY() + 0.1, mob.getZ(),
                         12, wide, 0.1, wide, 0.01);
             }
-            skin.display().setPos(mob.getX(), mob.getY() + skin.height() / 32.0 - (1 - rise) * skin.height() / 16.0,
-                    mob.getZ());
-            skin.display().setYRot(mob.yBodyRot);
+            // يتنفس كي يكون واقف
+            double breathe = moving ? 0 : Math.sin(time / 400.0 + mob.getId()) * 0.04;
+            double bob = moving && !skin.name.equals("bird")
+                    ? Math.abs(Math.sin((time + mob.getId() * 97L) / 130.0)) * 0.08 * skin.scale : 0;
+            double lunge = "attack".equals(skin.pose) && time < skin.poseUntil && !skin.name.startsWith("hand")
+                    ? Math.sin((skin.poseUntil - time) / 500.0 * Math.PI) * 0.5 : 0; // يندفع للقدام وهو يضرب
+            double yaw = Math.toRadians(mob.yBodyRot);
+            skin.display.setPos(mob.getX() - Math.sin(yaw) * lunge,
+                    mob.getY() + full - (1 - rise) * full * 2 + breathe + bob, mob.getZ() + Math.cos(yaw) * lunge);
+            skin.display.setYRot(mob.yBodyRot);
             return false;
         });
     }
@@ -285,7 +386,11 @@ public class Swords {
                 d.souls = 0;
                 d.warriorsUntil = now + 20_000L;
                 remove(d.warriors);
-                for (int i = 0; i < 3; i++) add(d.warriors, spawn(p, EntityType.WITHER_SKELETON, 40, 1));
+                for (int i = 0; i < 3; i++) {
+                    Mob warrior = spawn(p, EntityType.WITHER_SKELETON, 60, 1.5);
+                    add(d.warriors, warrior);
+                    skin(warrior, "warrior");
+                }
             }
             return;
         }
@@ -334,7 +439,7 @@ public class Swords {
         // كليك يمين ثاني على الذياب = يندمجو
         if (beast == 2 && d.out == 2 && d.beasts.size() == 2) {
             remove(d.beasts);
-            add(d.beasts, spawn(p, EntityType.WOLF, 200, 2.2));
+            add(d.beasts, spawn(p, EntityType.WOLF, 250, 4.2));
             if (!d.beasts.isEmpty()) skin(d.beasts.get(0), "wolf_merged");
             particles(p.level(), ParticleTypes.EXPLOSION, p.position().add(0, 1, 0), 3, 1);
             return;
@@ -363,8 +468,8 @@ public class Swords {
                 return;
             }
             EntityType<?>[] wild = {EntityType.RABBIT, EntityType.PHANTOM, EntityType.WOLF, EntityType.IRON_GOLEM, EntityType.IRON_GOLEM};
-            double[] health = {30, 60, 60, 80, 150};
-            double[] scale = {1.8, 3.5, 1.4, 0.8, 1.1};
+            double[] health = {30, 60, 60, 80, 250};
+            double[] scale = {2.6, 6.0, 2.8, 1.6, 2.3};
             d.wild = beast;
             d.wildMob = spawn(p, wild[beast], health[beast], scale[beast]);
             if (d.wildMob != null) d.wildMob.setTarget(p);
@@ -379,20 +484,20 @@ public class Swords {
         if (!mod.pay(p, BEAST_COST[beast])) return;
         dismiss(d);
         d.out = beast;
-        if (beast == 0) for (int i = 0; i < d.rabbits; i++) add(d.beasts, spawn(p, EntityType.RABBIT, 6, 1));
+        if (beast == 0) for (int i = 0; i < d.rabbits; i++) add(d.beasts, spawn(p, EntityType.RABBIT, 10, 2.5));
         if (beast == 1) {
-            Mob bird = spawn(p, EntityType.PHANTOM, 100, 3.5);
+            Mob bird = spawn(p, EntityType.PHANTOM, 160, 9.0);
             if (bird != null) {
                 bird.setNoAi(true);
                 d.beasts.add(bird);
             }
         }
         if (beast == 2) {
-            add(d.beasts, spawn(p, EntityType.WOLF, 100, 1.3));
-            add(d.beasts, spawn(p, EntityType.WOLF, 100, 1.3));
+            add(d.beasts, spawn(p, EntityType.WOLF, 100, 2.8));
+            add(d.beasts, spawn(p, EntityType.WOLF, 100, 2.8));
         }
-        if (beast == 3) add(d.beasts, spawn(p, EntityType.IRON_GOLEM, 100, 0.8));
-        if (beast == 4) add(d.beasts, spawn(p, EntityType.IRON_GOLEM, 400, 1.1));
+        if (beast == 3) add(d.beasts, spawn(p, EntityType.IRON_GOLEM, 100, 1.6));
+        if (beast == 4) add(d.beasts, spawn(p, EntityType.IRON_GOLEM, 500, 2.3));
         for (int i = 0; i < d.beasts.size(); i++) {
             skin(d.beasts.get(i), switch (beast) {
                 case 0 -> "rabbit";
@@ -447,18 +552,18 @@ public class Swords {
             for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(20),
                     e -> e != p && !isMinionOf(p, e))) {
                 d.roots.add(new Root(e, e.position(), now + 5000L));
-                prop(level, "roots", e.position(), 27, 5000L);
+                prop(level, "roots", e.position(), 5000L);
             }
             for (int i = 0; i < 10; i++) { // حلقة أغصان دايرة بيك
                 double a = i * Math.PI / 5;
-                prop(level, "roots", p.position().add(Math.cos(a) * 6, 0, Math.sin(a) * 6), 27, 5000L);
+                prop(level, "roots", p.position().add(Math.cos(a) * 6, 0, Math.sin(a) * 6), 5000L);
             }
             mod.sound(p, SoundEvents.ROOTS_BREAK);
         } else if (now > d.spiritsUntil && mod.pay(p, 20)) {
             d.spiritsUntil = now + 30_000L;
             remove(d.spirits);
             for (int i = 0; i < 2; i++) {
-                Mob spirit = spawn(p, EntityType.IRON_GOLEM, 40, 0.75);
+                Mob spirit = spawn(p, EntityType.IRON_GOLEM, 40, 1.3);
                 add(d.spirits, spirit);
                 skin(spirit, "spirit");
             }
@@ -508,7 +613,9 @@ public class Swords {
         }
         if (!mod.pay(p, inDomain ? 5 : 30)) return;
         if (!inDomain && d.golemStock-- == 2) d.golemsBackAt = System.currentTimeMillis() + FIVE_MINUTES;
-        add(d.golems, spawn(p, EntityType.IRON_GOLEM, 100, 1.2));
+        Mob golem = spawn(p, EntityType.IRON_GOLEM, 120, 1.8);
+        add(d.golems, golem);
+        skin(golem, "golem");
         particles(p.level(), ParticleTypes.ELECTRIC_SPARK, p.position().add(0, 1, 0), 60, 1.5);
     }
 
@@ -535,6 +642,11 @@ public class Swords {
                 e -> e != p)) {
             if (e.position().distanceTo(Vec3.atBottomCenterOf(d.domain.center)) < Domain.RADIUS - 2) d.trapped.add(e);
         }
+        for (LivingEntity e : d.trapped) { // الأرض تولي مسطحة: ننزلوهم بلا ما يطيحو
+            if (e.getY() > d.domain.center.getY() + 1) e.teleportTo(e.getX(), d.domain.center.getY(), e.getZ());
+            e.fallDistance = 0;
+        }
+        if (p.getY() > d.domain.center.getY() + 1) p.teleportTo(p.getX(), d.domain.center.getY(), p.getZ());
         mod.sound(p, SoundEvents.LIGHTNING_BOLT_THUNDER);
     }
 
@@ -546,7 +658,7 @@ public class Swords {
         d.domainReadyAt = System.currentTimeMillis() + 150_000L;
     }
 
-    boolean isDomainBlock(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos) {
+    boolean isDomainBlock(net.minecraft.world.level.Level level, BlockPos pos) {
         return all.values().stream().anyMatch(d -> d.domain != null && d.domain.level == level && d.domain.owns(pos));
     }
 
@@ -606,6 +718,8 @@ public class Swords {
 
     void clearAll(Iterable<ServerPlayer> players) {
         players.forEach(this::clear);
+        skins.values().forEach(skin -> skin.display.discard());
+        skins.clear();
         props.forEach(prop -> prop.display().discard());
         props.clear();
     }
@@ -692,6 +806,7 @@ public class Swords {
 
     private void tickBeasts(ServerPlayer p, Data d, LivingEntity target, long ticks, long now) {
         if (d.wildMob != null && d.wildMob.isAlive()) {
+            if (d.wild == 4) tickMagma(p, d, d.wildMob, p, ticks, now);
             d.wildMob.setTarget(p);
             if (ticks % 10 == 0) d.wildMob.getNavigation().moveTo(p, 1.2);
             if (ticks % 30 == 0 && d.wildMob.distanceToSqr(p) < 9) {
@@ -735,52 +850,116 @@ public class Swords {
             boolean diving = (ticks / 60) % 2 == 0;
             goal = target.position().add(0, diving ? 1 : 10, 0);
             if (diving && ticks % 10 == 0 && bird.distanceToSqr(target) < 16) {
+                pose(bird, "attack", 500L);
                 target.hurtServer(p.level(), p.level().damageSources().mobAttack(bird), 8f);
                 target.setDeltaMovement(0, 0.8, 0);
                 target.hurtMarked = true;
             }
+        } else if (bird.distanceToSqr(p) > 400) {
+            goal = p.position().add(0, 6, 0);
         } else {
-            goal = p.position().add(0, 5, 0);
+            goal = bird.position().add(0, -1, 0); // ما كاين حتى عدو: يحط في الأرض
+            speed = 0.35;
         }
         Vec3 step = goal.subtract(bird.position());
         if (step.length() > speed) step = step.normalize().scale(speed);
-        bird.setPos(bird.getX() + step.x, bird.getY() + step.y, bird.getZ() + step.z);
+        // move() يحسب التصادم: ما يدخلش في البلوكات
+        Vec3 before = bird.position();
+        bird.move(MoverType.SELF, step);
+        if (bird.horizontalCollision || (step.y >= 0 && step.lengthSqr() > 0.04 && bird.position().distanceToSqr(before) < 0.01)) {
+            bird.move(MoverType.SELF, new Vec3(0, speed, 0)); // يطلع فوق الحاجز
+        }
         bird.setYRot(p.getYRot());
+    }
+
+    // يكسر الحيوط اللي بينو وبين العدو (الصناديق والبيدروك والأوبسيديان يبقاو)
+    private void smash(ServerPlayer p, Mob titan, LivingEntity target) {
+        ServerLevel level = p.level();
+        Vec3 way = target.position().subtract(titan.position()).multiply(1, 0, 1).normalize();
+        Vec3 ahead = titan.position().add(way.scale(titan.getBbWidth() / 2 + 0.8));
+        int broken = 0;
+        for (BlockPos pos : BlockPos.betweenClosed(
+                BlockPos.containing(ahead.x - 1.5, titan.getY() + 0.1, ahead.z - 1.5),
+                BlockPos.containing(ahead.x + 1.5, titan.getY() + titan.getBbHeight(), ahead.z + 1.5))) {
+            BlockState state = level.getBlockState(pos);
+            float hardness = state.getDestroySpeed(level, pos);
+            if (state.isAir() || state.hasBlockEntity() || hardness < 0 || hardness > 30
+                    || isDomainBlock(level, pos)) continue;
+            level.destroyBlock(pos, false);
+            if (++broken >= 40) break;
+        }
+        if (broken > 0) pose(titan, "attack", 400L);
     }
 
     private void tickMagma(ServerPlayer p, Data d, Mob titan, LivingEntity target, long ticks, long now) {
         ServerLevel level = p.level();
         titan.clearFire();
-        // ذكاء: ينقز على البعيد ولا اللي يهرب
-        if (d.grabbed == null && ticks % 40 == 0 && titan.onGround() && titan.distanceToSqr(target) > 49) {
-            Vec3 jump = target.position().subtract(titan.position()).multiply(1, 0, 1);
-            jump = jump.normalize().scale(Math.min(1.6, jump.length() / 8));
-            titan.setDeltaMovement(jump.x, 0.7, jump.z);
-            titan.hurtMarked = true;
+        particles(level, ParticleTypes.FLAME, titan.position().add(0, 3, 0), 4, 1.2);
+        boolean raging = titan.getHealth() < titan.getMaxHealth() / 2;
+        if (ticks % 20 == 0 && raging) particles(level, ParticleTypes.LAVA, titan.position().add(0, 2, 0), 20, 1.5);
+
+        if (d.grabbed == null && ticks % 8 == 0 && titan.distanceToSqr(target) > 16
+                && (titan.horizontalCollision || !titan.hasLineOfSight(target))) {
+            smash(p, titan, target);
         }
-        particles(level, ParticleTypes.FLAME, titan.position().add(0, 2, 0), 4, 0.8);
-        if (d.grabbed != null) {
-            if (now - d.grabbedAt > 900) { // يغرسو في الأرض
-                d.grabbed.setDeltaMovement(0, -2.5, 0);
-                d.grabbed.hurtMarked = true;
-                d.grabbed.hurtServer(level, level.damageSources().mobAttack(titan), 18f);
-                d.grabbed.setRemainingFireTicks(100);
+
+        if (d.grabbed != null) { // المسكة: يرفعو، يغرسو، ويمسح بيه الأرض
+            long time = now - d.grabbedAt;
+            LivingEntity victim = d.grabbed;
+            if (!victim.isAlive() || victim.level() != level || time > 3200) {
                 d.grabbed = null;
+                return;
             }
-        } else if (now > d.magmaAt && titan.distanceToSqr(target) < 25) {
-            d.magmaAt = now + 8000L;
+            titan.getNavigation().stop();
+            double yaw = Math.toRadians(titan.yBodyRot);
+            Vec3 front = new Vec3(-Math.sin(yaw), 0, Math.cos(yaw));
+            if (time < 1500) { // مرفوع فوق راسو
+                pose(titan, "grab", 200L);
+                Vec3 hold = titan.position().add(front.scale(2.2)).add(0, 5.8, 0);
+                victim.teleportTo(hold.x, hold.y, hold.z);
+                particles(level, ParticleTypes.FLAME, hold, 8, 0.4);
+            } else if (time < 2000) { // يغرسو
+                pose(titan, "slam", 200L);
+                Vec3 floor = titan.position().add(front.scale(3.2));
+                victim.teleportTo(floor.x, floor.y, floor.z);
+                if (!d.slammed) {
+                    d.slammed = true;
+                    victim.hurtServer(level, level.damageSources().mobAttack(titan), raging ? 24f : 18f);
+                    victim.setRemainingFireTicks(100);
+                    particles(level, ParticleTypes.EXPLOSION, floor, 6, 1.0);
+                    mod.sound(p, SoundEvents.ANVIL_LAND);
+                }
+            } else { // يمسح بيه الأرض
+                pose(titan, "slam", 200L);
+                double swing = Math.sin((time - 2000) / 150.0) * 1.8;
+                Vec3 drag = titan.position().add(front.scale(3.2)).add(front.z * swing, 0, -front.x * swing);
+                victim.teleportTo(drag.x, drag.y, drag.z);
+                particles(level, ParticleTypes.LARGE_SMOKE, drag, 10, 0.3);
+                if (ticks % 8 == 0) victim.hurtServer(level, level.damageSources().mobAttack(titan), 4f);
+            }
+            return;
+        }
+        double distance = titan.distanceToSqr(target);
+        if (now > d.magmaAt && distance < 49) {
+            d.magmaAt = now + (raging ? 5000L : 8000L);
             d.grabbed = target;
             d.grabbedAt = now;
-            target.setDeltaMovement(0, 1.2, 0);
-            target.hurtMarked = true;
-        } else if (ticks % 40 == 0) {
-            Vec3 from = titan.position().add(0, titan.getBbHeight(), 0);
-            Entity ball = EntityType.SMALL_FIREBALL.create(level, EntitySpawnReason.TRIGGERED);
-            if (ball != null) {
+            d.slammed = false;
+        } else if (ticks % 40 == 0 && titan.onGround() && distance > 64) { // ينقز على البعيد
+            Vec3 jump = target.position().subtract(titan.position()).multiply(1, 0, 1);
+            jump = jump.normalize().scale(Math.min(1.8, jump.length() / 7));
+            titan.setDeltaMovement(jump.x, 0.8, jump.z);
+            titan.hurtMarked = true;
+            pose(titan, "grab", 600L);
+        } else if (ticks % (raging ? 30 : 50) == 0) { // رشقة كرات نار وين رايح العدو
+            pose(titan, "attack", 500L);
+            Vec3 from = titan.position().add(0, 5, 0);
+            Vec3 aim = target.position().add(0, 1, 0).add(target.getDeltaMovement().multiply(10, 0, 10));
+            for (int i = -1; i <= 1; i++) {
+                Entity ball = EntityType.SMALL_FIREBALL.create(level, EntitySpawnReason.TRIGGERED);
+                if (ball == null) continue;
                 ball.setPos(from.x, from.y, from.z);
-                // يصوب وين رايح العدو ماشي وين راه
-                Vec3 aim = target.position().add(0, 1, 0).add(target.getDeltaMovement().multiply(10, 0, 10));
-                ball.setDeltaMovement(aim.subtract(from).normalize());
+                ball.setDeltaMovement(aim.subtract(from).normalize().add(i * 0.15, 0, -i * 0.15));
                 if (ball instanceof Projectile projectile) projectile.setOwner(titan);
                 level.addFreshEntity(ball);
             }
